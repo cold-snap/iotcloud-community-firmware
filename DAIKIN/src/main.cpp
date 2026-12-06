@@ -81,7 +81,7 @@ static uint32_t sgpSince=0, nextSample=0, nextSgp=0, nextPublish=0, connectAt=0;
 // Station reconnect backoff: starts at 10 s and doubles up to 5 min.
 static constexpr uint32_t wifiRetryFirst=10000, wifiRetryMax=300000;
 static uint32_t wifiRetryAt=0, wifiRetryDelay=wifiRetryFirst;
-static uint8_t wifiApHold=0;
+static uint8_t wifiApHold=0, wifiIdleDefers=0;
 static volatile uint32_t rebootAt=0;
 static String deviceId, apName, mqttRoot, deviceHostname;
 static portMUX_TYPE mqttMux=portMUX_INITIALIZER_UNLOCKED;
@@ -230,7 +230,7 @@ static void startWifi(){
   startAccessPoint();
   const char *ssid=config["wifi"]["ssid"]|"";
   if(*ssid)WiFi.begin(ssid,config["wifi"]["password"]|"");
-  connectAt=millis();wifiRetryAt=0;wifiRetryDelay=wifiRetryFirst;
+  connectAt=millis();wifiRetryAt=0;wifiRetryDelay=wifiRetryFirst;wifiIdleDefers=0;
 }
 #ifdef IOTCLOUD_BRY88_SCREEN
 static bool g3OnlineBusy=false;
@@ -412,7 +412,7 @@ void loop(){
   const bool wifiAutoReconnect=config["wifi"]["auto_reconnect"]|true;
   static int wifiAutoReconnectApplied=-1;
   if(int(wifiAutoReconnect)!=wifiAutoReconnectApplied){WiFi.setAutoReconnect(wifiAutoReconnect);wifiAutoReconnectApplied=wifiAutoReconnect;}
-  if(WiFi.status()==WL_CONNECTED){wifiRetryAt=0;wifiRetryDelay=wifiRetryFirst;wifiApHold=0;if(!connectedSince){connectedSince=now;if(MDNS.begin(deviceHostname.c_str())){MDNS.addService("http","tcp",80);advertiseLanBusiness();}}if(!configRecovery&&(WiFi.getMode()&WIFI_AP)&&uint32_t(now-connectedSince)>apCloseDelay&&uint32_t(now-connectAt)>apCloseDelay)WiFi.softAPdisconnect(true);}
+  if(WiFi.status()==WL_CONNECTED){wifiRetryAt=0;wifiRetryDelay=wifiRetryFirst;wifiApHold=0;wifiIdleDefers=0;if(!connectedSince){connectedSince=now;if(MDNS.begin(deviceHostname.c_str())){MDNS.addService("http","tcp",80);advertiseLanBusiness();}}if(!configRecovery&&(WiFi.getMode()&WIFI_AP)&&uint32_t(now-connectedSince)>apCloseDelay&&uint32_t(now-connectAt)>apCloseDelay)WiFi.softAPdisconnect(true);}
   else{if(connectedSince){
 #ifdef IOTCLOUD_HUB
     hubLanMdnsEnding();
@@ -426,10 +426,12 @@ void loop(){
         // station moves channel. Hold off briefly, then try anyway so a
         // connected client cannot block recovery forever.
         if(WiFi.softAPgetStationNum()&&wifiApHold<6){wifiApHold++;wifiRetryAt=now+5000;}
-        // WL_IDLE_STATUS means the driver is already associating; let it finish
-        // instead of restarting the join. Anything else is retried.
-        else if(WiFi.status()==WL_IDLE_STATUS)wifiRetryAt=now+1000;
+        // WL_IDLE_STATUS normally means the driver is mid-association, so give
+        // it a few short waits. A stuck driver can report idle forever, which
+        // would suppress every retry, so force a fresh join after the bound.
+        else if(WiFi.status()==WL_IDLE_STATUS&&wifiIdleDefers<3){wifiIdleDefers++;wifiRetryAt=now+1000;}
         else{
+          wifiIdleDefers=0;
           wifiApHold=0;
           WiFi.disconnect();
           WiFi.begin(ssid,config["wifi"]["password"]|"");
@@ -437,7 +439,7 @@ void loop(){
           wifiRetryAt=now+wifiRetryDelay;
         }
       }
-    }else{wifiRetryAt=0;wifiRetryDelay=wifiRetryFirst;wifiApHold=0;}
+    }else{wifiRetryAt=0;wifiRetryDelay=wifiRetryFirst;wifiApHold=0;wifiIdleDefers=0;}
   }
   #ifdef IOTCLOUD_HUB
   pollHome(millis());
