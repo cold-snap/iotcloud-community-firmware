@@ -10,8 +10,8 @@ For the **BRY88BBA15G / SENSOR3_ESP32** with a display. G3 has separate ESP32 ne
 
 | Current state | Method | Tools |
 | --- | --- | --- |
-| Stock firmware boots and connects to Wi-Fi | [Wireless ESP32 installation](#wireless-esp32-installation) | Bluetooth Linux host / Mac, Docker, per-device DNS |
-| ESP32 cannot connect, or needs a full backup or recovery | [Serial ESP32 installation](#serial-esp32-installation) | 3.3V USB-TTL, stable 3.3V supply, Python |
+| Stock firmware boots, connects to Wi-Fi, and stock ESP32 supports HTTPS CA download (e.g. `V01.02.00`) | [Wireless ESP32 installation](#wireless-esp32-installation) | Bluetooth Linux host / Mac, Docker, per-device DNS |
+| Stock ESP32 build is too old for wireless migration, cannot connect, or needs a full backup or recovery | [Serial ESP32 installation](#serial-esp32-installation) | 3.3V USB-TTL, stable 3.3V supply, Python |
 | Community ESP32 is online and the stock or community screen responds | [Screen MCU installation through WebUI](#screen-mcu-installation-through-webui) | Windows / Linux / macOS browser |
 | Screen MCU does not communicate and needs wired recovery | [Screen MCU installation with J-Link](#screen-mcu-installation-with-j-link) | STAR-MC1-compatible J-Link, Synwit plugin, stable 3.3V supply |
 
@@ -19,7 +19,7 @@ Windows runs the wireless process over SSH on a Bluetooth Linux host on the same
 
 ## Download files
 
-Select the latest compatible stable **Daikin air quality detector (G3)** release in [Firmware & resources]({{SITE_URL}}en/#releases), with tools and firmware from the same release. If this model has no stable release, read the candidate notes before choosing a beta. Do not use Daikin G1/G2 firmware.
+Select one **Daikin air quality detector (G3)** release in [Firmware & resources]({{SITE_URL}}en/#releases); the toolkit, ESP32 image and screen image must come from the same release. The public G3 WebUI screen installer is currently provided by the candidate channel: use `v1.0.0-rc.7` (or a newer matching release). Stable `v0.9.x` builds and old examples do not contain this WebUI endpoint. Do not use Daikin G1/G2 firmware.
 
 | Purpose | File | Installation |
 | --- | --- | --- |
@@ -136,6 +136,18 @@ Check that your user can run `docker info` and `docker compose version`. On Linu
 python3 init.py --address 192.168.1.10 --device AABBCCDDEEFF --output ./lab
 docker compose -f ./lab/compose.json up -d
 ```
+Check the temporary MQTT root certificate before provisioning the detector:
+
+```sh
+openssl x509 -in ./lab/ca.pem -noout -text | grep -A1 'Basic Constraints'
+```
+
+The output must contain `CA:TRUE`. If it is missing, the migration archive has the older certificate generator and the detector may report `tlsv1 alert unknown ca` during the port 8883 handshake. Do not reprovision Wi-Fi; follow the [migration tool certificate repair instructions](https://github.com/phicomm-io/iotcloud-community-firmware/tree/main/tools/daikin_g3_migrate#tls-certificate-check--tls-%E8%AF%81%E4%B9%A6%E6%A3%80%E6%9F%A5), replace the certificates in `lab`, and restart the containers. A few first-retry messages are expected; continue only after the log shows `New client connected ... as SENSOR:<STA_MAC>`.
+
+Not all G3 units support wireless migration. The workflow relies on stock ESP32 downloading the temporary broker root CA via HTTPS `POST /gateway/getCaCertificateInfo` when MQTT TLS verification fails (verified on stock `V01.02.00`, compiled `Oct 22 2024`). Earlier stock ESP32 builds (confirmed on `Sep 15 2023`) omit `update_rootca_cert_task` and `/gateway/getCaCertificateInfo`, trusting only their hardcoded DigiCert root CA.
+
+If `ca.pem` already contains `CA:TRUE` and HTTPS logs (`docker compose -f ./lab/compose.json logs https`) show `/jwt/getToken` returning `200`, yet `/gateway/getCaCertificateInfo` and `/mqtt/root-ca.pem` are never requested while MQTT repeats `tlsv1 alert unknown ca` (UART0 logs `mbedtls_ssl_handshake returned -0x2700` without triggering a CA update), that stock ESP32 build cannot complete wireless migration. Switch to [Serial ESP32 installation](#serial-esp32-installation) to flash `daikin_BRY88BBA15G.all.bin` at `0x0`. Once community ESP32 is running, the screen MCU can still be installed through [Screen MCU installation through WebUI](#screen-mcu-installation-through-webui) without J-Link.
+
 
 ### 2. Configure device DNS and Bluetooth
 
@@ -329,7 +341,16 @@ After successful write and verification, power off, release GPIO0 and remove pro
 
 ## Screen MCU installation through WebUI
 
-Windows, Linux and macOS share these steps. Install the paired community ESP32 first, keep USB power connected and **open the device IP directly** in a LAN browser. Go to **Settings → Screen → Resources and update**. First installation from stock and later community updates use the same entry.
+The entry point is provided by the **paired G3 community ESP32 WebUI**. It is not a web page inside `daikin_G3_screen.bin`, and the GitHub download/tutorial page cannot replace the device page.
+
+Before starting, confirm each item:
+
+- Open `http://DEVICE_IP/` directly from the same LAN. The device page must identify the model as `BRY88BBA15G`; do not upload from the public tutorial page.
+- Update the ESP32 to candidate `v1.0.0-rc.7` (or a newer matching release). If **Settings → Screen → Resources and update** is missing, or the upload URL returns 404, update the ESP32 first and reload the device page.
+- Use the ordinary `daikin_G3_screen.bin` from that same release. Its size must be **421888 bytes**. Do not upload `.all.bin`, an ESP32 `.ota.bin`, `recovery.bin`, an archive, or an image for another generation.
+- The screen MCU must be responding and the device must remain on stable USB power. If startup controls are unavailable, refresh the status and check that the screen MCU is online; use J-Link when it remains offline instead of retrying uploads.
+
+After these checks, keep USB power connected and **open the device IP directly** in a LAN browser. Go to **Settings → Screen → Resources and update**. First installation from stock and later community updates use the same entry.
 
 | Method | Steps |
 | --- | --- |
@@ -337,6 +358,15 @@ Windows, Linux and macOS share these steps. Install the paired community ESP32 f
 | Local file | Verify `daikin_G3_screen.bin` from the same release, select it, then **Upload and install** |
 
 Wait for **Screen firmware installed and running normally**, then check the MCU version, pages and sensor readings. Installation transfers, verifies and activates the application while preserving the stock boot region. No preliminary `recovery.bin` installation or boot export is needed. Both first installation and updates use the normal `daikin_G3_screen.bin`.
+
+Troubleshooting:
+
+| Page symptom | Action |
+| --- | --- |
+| No **Screen → Resources and update** page or upload URL returns 404 | Use the device IP directly and update the paired G3 ESP32; older WebUI builds do not expose the screen upload endpoint. |
+| “Invalid layout or value” or upload rejected | Download the screen image from the same release, verify 421888 bytes and `SHA256SUMS`; do not use an example or another model's file. |
+| “MCU startup controls unavailable” | The screen MCU has not sent a fresh response. Stop other update tasks, check USB/battery power and refresh status; use J-Link if it remains offline. |
+| “Screen installation failed”, timeout or repeating progress | Do not immediately power off or upload again. Inspect screen update status; if no fresh MCU session and matching digest appear, recover with J-Link. |
 
 Install the optional `daikin_G3_zh32.iotfnt` online or by upload on the same resource page. Normal MCU updates preserve installed fonts. Later ESP32 updates use **Settings → Firmware** and the corresponding signed package.
 
