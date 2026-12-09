@@ -271,7 +271,14 @@ static void startWifi(){
   constexpr bool openAp = true;
   WiFi.mode(WIFI_AP_STA);
 #endif
+#ifdef IOTCLOUD_BRY88_SCREEN
   WiFi.setSleep(WIFI_PS_MIN_MODEM);
+#else
+  // Station-only variants stay awake: modem sleep can miss beacons on weak
+  // links, which the AP reports as inactivity disassociation and leaves the
+  // 4-way handshake unfinished.
+  WiFi.setSleep(WIFI_PS_NONE);
+#endif
   if (openAp)
     startAccessPoint();
   const char *ssid=config["wifi"]["ssid"]|"";
@@ -364,8 +371,12 @@ static void pollWifi(uint32_t now) {
 #ifndef IOTCLOUD_BRY88_SCREEN
   // 断连自动重连开关（默认开启），关闭后不再主动发起退避重连。
   const bool wifiAutoReconnect=config["wifi"]["auto_reconnect"]|true;
-  static int wifiAutoReconnectApplied=-1;
-  if(int(wifiAutoReconnect)!=wifiAutoReconnectApplied){WiFi.setAutoReconnect(wifiAutoReconnect);wifiAutoReconnectApplied=wifiAutoReconnect;}
+  // The core retries immediately on every reconnectable disconnect event
+  // (WiFiGeneric.cpp calls disconnect()+begin()), which would race the timer
+  // below and bypass the backoff. Keep it off so the timer is the only driver;
+  // the toggle just decides whether the timer runs.
+  static bool wifiCoreReconnectDisabled=false;
+  if(!wifiCoreReconnectDisabled){WiFi.setAutoReconnect(false);wifiCoreReconnectDisabled=true;}
 #endif
 #ifdef IOTCLOUD_BRY88_SCREEN
   if (!g3WifiWorkBusy())
